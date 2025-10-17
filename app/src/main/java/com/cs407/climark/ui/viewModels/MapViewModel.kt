@@ -10,74 +10,69 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import retrofit2.converter.gson.GsonConverterFactory
 
+// ---------- UI models ----------
+
+data class WeatherDay(
+    val dateIso: String,
+    val maxTemp: Double,
+    val minTemp: Double,
+    val precipProbMax: Int,
+    val weatherCode: Int
+)
 
 data class MapState(
-    // A list of markers currently displayed on the map
     val markers: List<LatLng> = emptyList(),
-    // Stores the user's most recent location (if available)
     val currentLocation: LatLng? = null,
-    // Tracks whether location permissions are granted
     val locationPermissionGranted: Boolean = false,
-    // Indicates when location or map data is being loaded
+
     val isLoading: Boolean = false,
-    // Stores any error message encountered
     val error: String? = null,
 
     val isAddMarkerMode: Boolean = false,
-    val isDeleteMarkerMode: Boolean = false
+    val isDeleteMarkerMode: Boolean = false,
+
+    val selectedMarker: LatLng? = null,
+    val weatherDays: List<WeatherDay> = emptyList(),
+    val showWeatherCard: Boolean = false,
+    val isWeatherLoading: Boolean = false,
 )
 
+
 class MapViewModel : ViewModel() {
-    // Backing property (private) for state: MutableStateFlow allows us
-    // to update data internally
+
     private val _uiState = MutableStateFlow(MapState())
-    // Publicly exposed immutable StateFlow for the UI layer to observe changes safely
     val uiState = _uiState.asStateFlow()
 
-    // FusedLocationProviderClient interacts with Android's location services
     private lateinit var fusedLocationClient: FusedLocationProviderClient
-    // Initializes the location client when a valid Context becomes available
+
     fun initializeLocationClient(context: Context) {
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
     }
 
-
     fun getCurrentLocation() {
         viewModelScope.launch {
             try {
-                // Step 1: Set loading state and clear any previous errors
                 _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-
-                // Step 2: Try to get the last known location
-                val locationResult = fusedLocationClient.lastLocation
-
-                // Step 3: Wait for the task to complete and get the result
-                val location = locationResult.await()
-
+                val location = fusedLocationClient.lastLocation.await()
                 if (location != null) {
-                    // Step 4: If successful, update current location in the UI state
-                    val currentLatLng = LatLng(location.latitude, location.longitude)
                     _uiState.value = _uiState.value.copy(
-                        currentLocation = currentLatLng,
-                        isLoading = false,
-                        error = null
+                        currentLocation = LatLng(location.latitude, location.longitude),
+                        isLoading = false
                     )
                 } else {
-                    // Step 5: Handle null location gracefully
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         error = "Unable to retrieve location. Try again later."
                     )
                 }
             } catch (e: SecurityException) {
-                // Handle missing location permission
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     error = "Location permission not granted."
                 )
             } catch (e: Exception) {
-                // Step 6: Handle any other exceptions
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     error = "Error retrieving location: ${e.localizedMessage}"
@@ -89,18 +84,21 @@ class MapViewModel : ViewModel() {
     fun updateLocationPermission(granted: Boolean) {
         _uiState.value = _uiState.value.copy(locationPermissionGranted = granted)
     }
-    /** Enters one-shot add-marker mode (next tap adds a marker). */
+
+    // ---- Modes ----
     fun startAddMarkerMode() {
         _uiState.value = _uiState.value.copy(
             isAddMarkerMode = true,
-            isDeleteMarkerMode = false
+            isDeleteMarkerMode = false,
+            showWeatherCard = false
         )
     }
 
     fun startDeleteMarkerMode() {
         _uiState.value = _uiState.value.copy(
             isDeleteMarkerMode = true,
-            isAddMarkerMode = false
+            isAddMarkerMode = false,
+            showWeatherCard = false
         )
     }
 
@@ -111,8 +109,6 @@ class MapViewModel : ViewModel() {
         )
     }
 
-
-    /** Handle a plain map tap (used for add flow and to cancel delete flow) */
     fun handleMapTap(tap: LatLng) {
         val state = _uiState.value
         when {
@@ -123,14 +119,12 @@ class MapViewModel : ViewModel() {
                 )
             }
             state.isDeleteMarkerMode -> {
-                // Tapping outside markers cancels delete mode
                 _uiState.value = state.copy(isDeleteMarkerMode = false)
             }
             else -> Unit
         }
     }
 
-    /** Handle a user marker click while in delete mode */
     fun handleMarkerClick(marker: LatLng) {
         val state = _uiState.value
         if (state.isDeleteMarkerMode) {
@@ -140,7 +134,104 @@ class MapViewModel : ViewModel() {
             )
         }
     }
+
+    fun selectMarkerAndLoadWeather(latLng: LatLng) {
+        _uiState.value = _uiState.value.copy(
+            selectedMarker = latLng,
+            showWeatherCard = true,
+            isWeatherLoading = true,
+            weatherDays = emptyList(),
+            error = null
+        )
+
+        viewModelScope.launch {
+            try {
+                val resp = RetrofitInstance.weatherApi.getWeatherData(
+                    latitude = latLng.latitude,
+                    longitude = latLng.longitude
+                )
+                val days = resp.toWeatherDays()
+                _uiState.value = _uiState.value.copy(
+                    weatherDays = days,
+                    isWeatherLoading = false
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isWeatherLoading = false,
+                    error = "Failed to fetch weather: ${e.localizedMessage}"
+                )
+            }
+        }
+    }
+
+    fun dismissWeatherCard() {
+        _uiState.value = _uiState.value.copy(
+            showWeatherCard = false,
+            isWeatherLoading = false,
+            weatherDays = emptyList(),
+            selectedMarker = null
+        )
+    }
 }
 
+// ---------- WEATHER API  ----------
 
+data class WeatherApiResponse(
+    val latitude: Double,
+    val longitude: Double,
+    val timezone: String,
+    val daily: DailyData
+)
 
+data class DailyData(
+    val time: List<String>,
+    val temperature_2m_max: List<Double>,
+    val temperature_2m_min: List<Double>,
+    val precipitation_probability_max: List<Int>,
+    val weathercode: List<Int>
+)
+
+private fun WeatherApiResponse.toWeatherDays(): List<WeatherDay> {
+    val size = listOf(
+        daily.time.size,
+        daily.temperature_2m_max.size,
+        daily.temperature_2m_min.size,
+        daily.precipitation_probability_max.size,
+        daily.weathercode.size
+    ).minOrNull() ?: 0
+
+    return (0 until size).map { i ->
+        WeatherDay(
+            dateIso = daily.time[i],
+            maxTemp = daily.temperature_2m_max[i],
+            minTemp = daily.temperature_2m_min[i],
+            precipProbMax = daily.precipitation_probability_max[i],
+            weatherCode = daily.weathercode[i]
+        )
+    }
+}
+
+interface WeatherApiService {
+    @retrofit2.http.GET("v1/forecast")
+    suspend fun getWeatherData(
+        @retrofit2.http.Query("latitude") latitude: Double,
+        @retrofit2.http.Query("longitude") longitude: Double,
+        @retrofit2.http.Query("daily")
+        daily: String = "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weathercode",
+        @retrofit2.http.Query("timezone") timezone: String = "auto",
+        @retrofit2.http.Query("past_days") pastDays: Int = 2,
+        @retrofit2.http.Query("forecast_days") forecastDays: Int = 4
+    ): WeatherApiResponse
+}
+
+object RetrofitInstance {
+    private const val BASE_URL = "https://api.open-meteo.com/"
+
+    val weatherApi: WeatherApiService by lazy {
+        retrofit2.Retrofit.Builder()
+            .baseUrl(BASE_URL)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(WeatherApiService::class.java)
+    }
+}
