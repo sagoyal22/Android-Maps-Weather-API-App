@@ -22,7 +22,10 @@ data class MapState(
     // Indicates when location or map data is being loaded
     val isLoading: Boolean = false,
     // Stores any error message encountered
-    val error: String? = null
+    val error: String? = null,
+
+    val isAddMarkerMode: Boolean = false,
+    val isDeleteMarkerMode: Boolean = false
 )
 
 class MapViewModel : ViewModel() {
@@ -31,6 +34,7 @@ class MapViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(MapState())
     // Publicly exposed immutable StateFlow for the UI layer to observe changes safely
     val uiState = _uiState.asStateFlow()
+
     // FusedLocationProviderClient interacts with Android's location services
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     // Initializes the location client when a valid Context becomes available
@@ -84,7 +88,59 @@ class MapViewModel : ViewModel() {
 
     fun updateLocationPermission(granted: Boolean) {
         _uiState.value = _uiState.value.copy(locationPermissionGranted = granted)
-    } }
+    }
+    /** Enters one-shot add-marker mode (next tap adds a marker). */
+    fun startAddMarkerMode() {
+        _uiState.value = _uiState.value.copy(
+            isAddMarkerMode = true,
+            isDeleteMarkerMode = false
+        )
+    }
+
+    fun startDeleteMarkerMode() {
+        _uiState.value = _uiState.value.copy(
+            isDeleteMarkerMode = true,
+            isAddMarkerMode = false
+        )
+    }
+
+    fun cancelModes() {
+        _uiState.value = _uiState.value.copy(
+            isAddMarkerMode = false,
+            isDeleteMarkerMode = false
+        )
+    }
+
+
+    /** Handle a plain map tap (used for add flow and to cancel delete flow) */
+    fun handleMapTap(tap: LatLng) {
+        val state = _uiState.value
+        when {
+            state.isAddMarkerMode -> {
+                _uiState.value = state.copy(
+                    markers = state.markers + tap,
+                    isAddMarkerMode = false
+                )
+            }
+            state.isDeleteMarkerMode -> {
+                // Tapping outside markers cancels delete mode
+                _uiState.value = state.copy(isDeleteMarkerMode = false)
+            }
+            else -> Unit
+        }
+    }
+
+    /** Handle a user marker click while in delete mode */
+    fun handleMarkerClick(marker: LatLng) {
+        val state = _uiState.value
+        if (state.isDeleteMarkerMode) {
+            _uiState.value = state.copy(
+                markers = state.markers.filterNot { it == marker },
+                isDeleteMarkerMode = false
+            )
+        }
+    }
+}
 
 
 
